@@ -20,8 +20,9 @@ export default function LoginPage() {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setSubmitting(true);
-    if (!(await login(userId, password))) {
-      setError("身份或密码不正确，请检查后再试。 ");
+    const result = await login(userId, password);
+    if (!result.ok) {
+      setError(result.error);
       setSubmitting(false);
       return;
     }

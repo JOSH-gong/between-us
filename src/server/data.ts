@@ -4,7 +4,7 @@ import { getRoomMessages } from "@/lib/room";
 import { defaultShareSettings } from "@/lib/seed";
 import type { AIConsensusDraft, AppData, AppSettings, CommunicationEntry, SharedRecord, User } from "@/lib/types";
 import { execute, getDb, queryAll, queryOne, type DatabaseExecutor } from "./db";
-import { ValidationError, listPublicUsers } from "./auth";
+import { ForbiddenError, ValidationError, listPublicUsers } from "./auth";
 
 type EntryRow = { id: string; author_id: User["id"]; status: string; room_shared: number; data_json: string };
 type RecordRow = { data_json: string };
@@ -65,17 +65,17 @@ export async function getEntryForAI(userId: User["id"], entryId: string, purpose
   if (!row) throw new ValidationError("没有找到这条沟通。 ");
   const entry = parseEntry(row);
   if (purpose === "analyze") {
-    if (entry.authorId !== userId) throw new ValidationError("只有作者可以整理这条内容。 ");
+    if (entry.authorId !== userId) throw new ForbiddenError("只有作者可以整理这条内容。 ");
     return entry;
   }
-  if (!canView(entry, userId)) throw new ValidationError("无权使用这条沟通。 ");
+  if (!canView(entry, userId)) throw new ForbiddenError("无权使用这条沟通。 ");
   if (!roomIsShared(entry)) {
     if (purpose === "consensus") throw new ValidationError("邀请对方加入后，才能整理双方共识。 ");
     return purpose === "room" ? { ...entry, messages: getRoomMessages(entry) } : entry;
   }
   const completeEntry = { ...entry, messages: getRoomMessages(entry) };
   const participantView = sanitizeEntry(completeEntry, entry.authorId === "me" ? "partner" : "me");
-  if (!participantView) throw new ValidationError("这条沟通尚未向双方开放。 ");
+  if (!participantView) throw new ForbiddenError("这条沟通尚未向双方开放。 ");
   if (purpose === "consensus") {
     if (entry.consensus?.sharedRecordId) throw new ValidationError("这次沟通的共识已经写入共同记录。 ");
     const speakers = new Set(participantView.messages?.filter((message) => message.senderId !== "ai").map((message) => message.senderId));
@@ -108,7 +108,7 @@ export async function saveEntry(userId: User["id"], proposed: CommunicationEntry
     entry = { ...proposed, authorId: userId, roomShared: false, viewedBy: [userId], responses: (proposed.responses ?? []).filter((response) => response.authorId === userId), messages: (proposed.messages ?? []).filter((message) => message.senderId === userId || message.senderId === "ai"), consensus: undefined };
   } else {
     const existing = parseEntry(row);
-    if (!canView(existing, userId)) throw new ValidationError("无权访问这条沟通。 ");
+    if (!canView(existing, userId)) throw new ForbiddenError("无权访问这条沟通。 ");
     const participantContent = preserveOtherParticipantContent(existing, proposed, userId);
     const hasNewMessages = participantContent.messages.length > (existing.messages?.length ?? 0);
     const consensus = hasNewMessages ? undefined : existing.consensus;
@@ -129,7 +129,7 @@ async function persistEntry(entry: CommunicationEntry, executor: DatabaseExecuto
 }
 
 function validateConsensusEntry(entry: CommunicationEntry, userId: User["id"]) {
-  if (!canView(entry, userId) || !roomIsShared(entry)) throw new ValidationError("这次沟通尚未向双方开放。 ");
+  if (!canView(entry, userId) || !roomIsShared(entry)) throw new ForbiddenError("这次沟通尚未向双方开放。 ");
   const speakers = new Set(getRoomMessages(entry).filter((message) => message.senderId !== "ai").map((message) => message.senderId));
   if (!speakers.has("me") || !speakers.has("partner")) throw new ValidationError("双方都表达过自己的想法后，才能整理共识。 ");
 }
@@ -208,7 +208,7 @@ export async function saveSharedRecord(userId: User["id"], record: SharedRecord,
 export async function saveResponseDraft(userId: User["id"], key: string, content: string) {
   const entryId = key.startsWith(`${userId}:`) ? key.slice(userId.length + 1) : key;
   const row = await queryOne<EntryRow>("SELECT id, author_id, status, room_shared, data_json FROM entries WHERE id = ?", [entryId]);
-  if (!row || !canView(parseEntry(row), userId)) throw new ValidationError("无权保存这条回应草稿。 ");
+  if (!row || !canView(parseEntry(row), userId)) throw new ForbiddenError("无权保存这条回应草稿。 ");
   await execute(`INSERT INTO response_drafts (user_id, entry_id, content, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id, entry_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at`, [userId, entryId, content, new Date().toISOString()]);
 }

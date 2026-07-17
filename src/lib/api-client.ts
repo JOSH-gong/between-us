@@ -2,14 +2,25 @@ import type { AIAnalysis, AIChatTurn, AIConsensusDraft, AppData, AppSettings, Co
 import { storage } from "./storage";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
-  const body = await response.json().catch(() => ({})) as T & { error?: string };
-  if (!response.ok) throw new ApiClientError(body.error || "请求失败。", response.status);
+  let response: Response;
+  try {
+    response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
+  } catch (error) {
+    throw new ApiClientError("无法连接服务器。", 0, "NETWORK_ERROR", { cause: error });
+  }
+  const body = await response.json().catch(() => ({})) as T & { error?: string; code?: string };
+  if (!response.ok) {
+    const code = body.code || (response.status === 404 ? "ROUTE_NOT_FOUND" : "REQUEST_FAILED");
+    throw new ApiClientError(body.error || "请求失败。", response.status, code);
+  }
   return body;
 }
 
 export class ApiClientError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public code: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ApiClientError";
+  }
 }
 
 export const api = {

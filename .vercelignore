@@ -4,10 +4,10 @@
 .env.*
 !.env.example
 
-data/
-backup/
-backups/
-exports/
+/data/
+/backup/
+/backups/
+/exports/
 *.sqlite
 *.sqlite3
 *.sqlite-*
@@ -25,15 +25,15 @@ exports/
 *.temp
 *.tsbuildinfo
 
-.next/
-out/
-build/
-dist/
-coverage/
-test-results/
-playwright-report/
-node_modules/
-.git/
-.vercel/
-.idea/
-.vscode/
+/.next/
+/out/
+/build/
+/dist/
+/coverage/
+/test-results/
+/playwright-report/
+/node_modules/
+/.git/
+/.vercel/
+/.idea/
+/.vscode/

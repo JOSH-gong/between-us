@@ -4,11 +4,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { execute, queryAll, queryOne } from "./db";
 import type { User } from "@/lib/types";
-import { SESSION_COOKIE } from "@/lib/auth-constants";
+import { SESSION_COOKIE, SESSION_SECONDS, sessionCookieOptions } from "@/lib/auth-constants";
 import { hashPassword, verifyPassword } from "./password";
 import { readSignedSessionToken, signSessionToken } from "./session-token";
-
-const SESSION_SECONDS = 60 * 60 * 24 * 30;
+import { diagnosticInfo } from "./diagnostics";
 
 type UserRow = { id: User["id"]; display_name: string; password_hash: string };
 type SessionRow = { user_id: User["id"]; expires_at: string; display_name: string };
@@ -20,24 +19,41 @@ export async function listPublicUsers(): Promise<User[]> {
   return rows.map((row) => ({ id: row.id, name: row.display_name }));
 }
 
-export async function loginUser(userId: User["id"], password: string) {
+export async function createLoginSession(userId: User["id"], password: string) {
   const row = await queryOne<UserRow>("SELECT id, display_name, password_hash FROM users WHERE id = ?", [userId]);
-  if (!row || !(await verifyPassword(password, row.password_hash))) return null;
-  await execute("DELETE FROM sessions WHERE expires_at <= ?", [new Date().toISOString()]);
-  const token = randomBytes(32).toString("base64url");
-  const createdAt = new Date();
-  const expiresAt = new Date(createdAt.getTime() + SESSION_SECONDS * 1000);
-  await execute("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)", [tokenHash(token), row.id, expiresAt.toISOString(), createdAt.toISOString()]);
-  const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE, signSessionToken(token), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: SESSION_SECONDS, priority: "high" });
-  return { id: row.id, name: row.display_name } satisfies User;
+  diagnosticInfo("login.user_lookup", { userFound: Boolean(row) });
+  if (!row) return null;
+  const passwordValid = await verifyPassword(password, row.password_hash);
+  diagnosticInfo("login.password_verification", { passwordValid });
+  if (!passwordValid) return null;
+  try {
+    await execute("DELETE FROM sessions WHERE expires_at <= ?", [new Date().toISOString()]);
+    const token = randomBytes(32).toString("base64url");
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + SESSION_SECONDS * 1000);
+    await execute("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)", [tokenHash(token), row.id, expiresAt.toISOString(), createdAt.toISOString()]);
+    return {
+      user: { id: row.id, name: row.display_name } satisfies User,
+      cookieValue: signSessionToken(token),
+    };
+  } catch (error) {
+    throw new SessionCreationError({ cause: error });
+  }
 }
 
 export async function getSessionUser(): Promise<User | null> {
-  const token = readSignedSessionToken((await cookies()).get(SESSION_COOKIE)?.value);
-  if (!token) return null;
+  const cookieValue = (await cookies()).get(SESSION_COOKIE)?.value;
+  const token = readSignedSessionToken(cookieValue);
+  if (!token) {
+    diagnosticInfo("session.parse", { cookiePresent: Boolean(cookieValue), sessionParsed: false });
+    return null;
+  }
   const row = await queryOne<SessionRow>(`SELECT sessions.user_id, sessions.expires_at, users.display_name FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?`, [tokenHash(token)]);
-  if (!row || row.expires_at <= new Date().toISOString()) return null;
+  if (!row || row.expires_at <= new Date().toISOString()) {
+    diagnosticInfo("session.lookup", { sessionParsed: true, sessionFound: Boolean(row), sessionValid: false });
+    return null;
+  }
+  diagnosticInfo("session.lookup", { sessionParsed: true, sessionFound: true, sessionValid: true });
   return { id: row.user_id, name: row.display_name };
 }
 
@@ -51,7 +67,7 @@ export async function logoutUser() {
   const cookieStore = await cookies();
   const token = readSignedSessionToken(cookieStore.get(SESSION_COOKIE)?.value);
   if (token) await execute("DELETE FROM sessions WHERE token_hash = ?", [tokenHash(token)]);
-  cookieStore.delete(SESSION_COOKIE);
+  cookieStore.set(SESSION_COOKIE, "", { ...sessionCookieOptions, maxAge: 0 });
 }
 
 export async function updateCurrentUser(userId: User["id"], input: { displayName?: string; currentPassword?: string; newPassword?: string }) {
@@ -70,9 +86,16 @@ export async function updateCurrentUser(userId: User["id"], input: { displayName
 }
 
 export class AuthError extends Error {}
+export class ForbiddenError extends Error {}
+export class SessionCreationError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("Session creation failed", options);
+    this.name = "SessionCreationError";
+  }
+}
 export class ValidationError extends Error {}
 
 export function assertSameOrigin(request: Request) {
   const origin = request.headers.get("origin");
-  if (origin && origin !== new URL(request.url).origin) throw new AuthError();
+  if (origin && origin !== new URL(request.url).origin) throw new ForbiddenError("请求来源无效。");
 }
